@@ -10,6 +10,7 @@ import struct
 import subprocess
 import sys
 import termios
+import time
 
 from PySide6.QtCore import QObject, QSocketNotifier, QTimer, Signal
 
@@ -56,6 +57,8 @@ class PtySession(QObject):
         self._read_notifier: QSocketNotifier | None = None
         self._write_notifier: QSocketNotifier | None = None
         self._pending: bytearray = bytearray()
+        self._read_deferred = False
+        self._read_timer: QTimer | None = None
         self._dead = False
         self._reap_timer: QTimer | None = None
         self._kill_timer: QTimer | None = None
@@ -140,9 +143,11 @@ class PtySession(QObject):
 
     # ------------------------------------------------------------------ lectura
     def _on_readable(self) -> None:
-        if self._master < 0:
+        if self._master < 0 or self._read_deferred:
             return
-        while True:
+        started = time.monotonic()
+        reads = 0
+        while reads < 64:
             try:
                 if self._native is not None:
                     chunk = self._native.read(65536)
@@ -160,8 +165,28 @@ class PtySession(QObject):
                 self._schedule_reap()
                 return
             self.dataReceived.emit(chunk)
+            reads += 1
+            if reads >= 64 or time.monotonic() - started >= 0.008:
+                self._defer_read()
+                return
+
+    def _defer_read(self) -> None:
+        self._read_deferred = True
+        if self._read_timer is None:
+            self._read_timer = QTimer(self)
+            self._read_timer.setSingleShot(True)
+            self._read_timer.setInterval(0)
+            self._read_timer.timeout.connect(self._resume_read)
+        self._read_timer.start(0)
+
+    def _resume_read(self) -> None:
+        self._read_deferred = False
+        self._on_readable()
 
     def _shutdown_io(self) -> None:
+        self._read_deferred = False
+        if self._read_timer is not None:
+            self._read_timer.stop()
         for attribute in ("_read_notifier", "_write_notifier"):
             notifier = getattr(self, attribute)
             if notifier is None:
@@ -220,24 +245,42 @@ class PtySession(QObject):
         self._flush()
 
     def _flush(self) -> None:
-        while self._pending and self._master >= 0:
+        offset = 0
+        while offset < len(self._pending) and self._master >= 0:
+            view = memoryview(self._pending)
             try:
+                chunk = view[offset : offset + 65536]
                 if self._native is not None:
-                    written = int(self._native.write(bytes(self._pending)))
-                    if written == 0:
-                        self._enable_write_notifier(True)
-                        return
+                    written = int(self._native.write(chunk.tobytes()))
                 else:
-                    written = os.write(self._master, bytes(self._pending))
+                    written = os.write(self._master, chunk)
             except BlockingIOError:
+                chunk.release()
+                view.release()
+                if offset:
+                    del self._pending[:offset]
                 self._enable_write_notifier(True)
                 return
             except OSError:
+                chunk.release()
+                view.release()
                 self._pending.clear()
                 self._shutdown_io()
                 self._schedule_reap()
                 return
-            del self._pending[:written]
+            chunk.release()
+            view.release()
+            if written == 0:
+                if offset:
+                    del self._pending[:offset]
+                self._enable_write_notifier(True)
+                return
+            offset += written
+            if offset >= 65536 and offset < len(self._pending):
+                del self._pending[:offset]
+                offset = 0
+        if offset:
+            del self._pending[:offset]
         if not self._pending:
             self._enable_write_notifier(False)
 

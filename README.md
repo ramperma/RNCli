@@ -120,10 +120,6 @@ desaparece. También puedes usar **··· → Mover panel a otra pestaña** (o
 demás paneles de la pestaña. Útil para pedir lo mismo a varios agentes a la vez y
 comparar respuestas. Se desactiva con el mismo atajo.
 
-### Panel de escritura rápido
-La barra de abajo envía texto al panel activo con `Enter`, y con `Ctrl+Enter` lo manda a
-todos (sin necesidad de activar la difusión).
-
 ### Explorador
 
 El panel **Explorador** aparece a la izquierda y se puede arrastrar a la derecha, cerrar o
@@ -161,7 +157,7 @@ herramientas se oculta con el botón **Ocultar**, `Ver → Barra de herramientas
 | `Ctrl+Shift+C` / `Ctrl+Shift+V` | Copiar / pegar |
 | **Tab** / **Shift+Tab** | Siempre al terminal seleccionado (cursor-agent, Pi…) |
 | **Host Key** (por defecto **Ctrl derecho**) | Alterna el **MODO AGENTE** (atajos del chasis apagados; todas las teclas van al agente). Se cambia en `Ajustes → Tecla Host` |
-| `Ctrl+Shift+Space` | **MODO RNCli**: teclado para el chasis (menús, barra inferior, ratón) |
+| `Ctrl+Shift+Space` | **MODO RNCli**: teclado para el chasis (menús y atajos, ratón) |
 | **Escape** | Siempre al terminal seleccionado: la usan los agentes (vim, OpenCode, TUIs) y RNCli no la captura |
 | `Shift+PageUp` / `Shift+PageDown` | Historial de la terminal |
 | Rueda del ratón | La TUI si pide ratón (OpenCode); si no, historial (`Shift` + rueda = historial siempre) |
@@ -337,9 +333,9 @@ siempre va al terminal seleccionado. La Host Key se elige en `Ajustes → Tecla 
 el menú Ver). `Ctrl izquierdo` y `Alt derecha` no están en la lista porque sus pulsaciones
 aisladas interrumpirían `Ctrl+C`, `AltGr` y demás atajos del agente.
 
-Para manejar menús, barra inferior y explorador con el teclado o el ratón existe el
-`MODO RNCli` (`Ctrl+Shift+Space`, configurable): quita el foco de la TUI y lo pone en la
-barra inferior. Haz clic en cualquier terminal o pulsa la Host Key para volver a escribir.
+Para manejar menús y explorador con el teclado o el ratón existe el
+`MODO RNCli` (`Ctrl+Shift+Space`, configurable): quita el foco de la TUI y lo pone en
+los menús del chasis. Haz clic en cualquier terminal o pulsa la Host Key para volver a escribir.
 Si tu escritorio no reporta el Ctrl derecho, ejecuta
 `tests/key_diag.py` y compara los códigos que imprime con los de `is_right_ctrl`.
 

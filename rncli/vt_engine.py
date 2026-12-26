@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 try:
@@ -37,22 +38,57 @@ class Cell:
 BLANK = Cell()
 
 
+def _cell_from_raw(raw) -> Cell:
+    data, fg, bg, flags = raw
+    # Las filas vacías tienen muchas celdas idénticas; compartir BLANK evita
+    # crear (y retener) miles de objetos iguales en cada repintado.
+    if data == " " and fg == "default" and bg == "default" and flags == 0:
+        return BLANK
+    return Cell(
+        data=data,
+        fg=fg,
+        bg=bg,
+        bold=bool(flags & FLAG_BOLD),
+        italics=bool(flags & FLAG_ITALIC),
+        underscore=bool(flags & FLAG_UNDERLINE),
+        strikethrough=bool(flags & FLAG_STRIKE),
+        reverse=bool(flags & FLAG_REVERSE),
+    )
+
+
 def unpack_row(raw) -> list[Cell]:
-    cells: list[Cell] = []
-    for data, fg, bg, flags in raw:
-        cells.append(
-            Cell(
-                data=data,
-                fg=fg,
-                bg=bg,
-                bold=bool(flags & FLAG_BOLD),
-                italics=bool(flags & FLAG_ITALIC),
-                underscore=bool(flags & FLAG_UNDERLINE),
-                strikethrough=bool(flags & FLAG_STRIKE),
-                reverse=bool(flags & FLAG_REVERSE),
-            )
-        )
-    return cells
+    return [_cell_from_raw(cell) for cell in raw]
+
+
+class NativeRow(Sequence[Cell]):
+    """Fila nativa que solo convierte las celdas que el pintado necesita."""
+
+    __slots__ = ("_cells", "_raw")
+
+    def __init__(self, raw) -> None:
+        self._raw = raw
+        self._cells: list[Cell | None] = [None] * len(raw)
+
+    def __len__(self) -> int:
+        return len(self._raw)
+
+    def __getitem__(self, index):
+        if isinstance(index, slice):
+            return [self[i] for i in range(*index.indices(len(self)))]
+        if index < 0:
+            index += len(self)
+        if not 0 <= index < len(self):
+            raise IndexError(index)
+        cell = self._cells[index]
+        if cell is None:
+            cell = _cell_from_raw(self._raw[index])
+            self._raw[index] = None
+            self._cells[index] = cell
+        return cell
+
+    def __iter__(self):
+        for index in range(len(self)):
+            yield self[index]
 
 
 class _Dirty(set):
@@ -60,7 +96,7 @@ class _Dirty(set):
 
 
 class _RowView:
-    def __init__(self, cells: list[Cell]) -> None:
+    def __init__(self, cells: Sequence[Cell]) -> None:
         self._cells = cells
 
     def __getitem__(self, col: int) -> Cell:
@@ -78,9 +114,24 @@ class _RowView:
 class _Buffer:
     def __init__(self, engine: NativeEngine) -> None:
         self._engine = engine
+        self._revision = -1
+        self._rows: dict[int, _RowView] = {}
 
     def __getitem__(self, y: int) -> _RowView:
-        return _RowView(self._engine.row(self._engine.history_len() + int(y)))
+        y = int(y)
+        revision = self._engine._revision
+        if revision != self._revision:
+            self._rows.clear()
+            self._revision = revision
+        row = self._rows.get(y)
+        if row is None:
+            row = _RowView(self._engine.row_view(self._engine.history_len() + y))
+            self._rows[y] = row
+            # La fachada solo necesita las filas visibles; evita retener
+            # filas arbitrarias si un llamador sale del viewport.
+            if len(self._rows) > max(32, self._engine.lines() * 2):
+                self._rows.pop(next(iter(self._rows)))
+        return row
 
 
 class _HistoryTop:
@@ -103,17 +154,21 @@ class _Cursor:
     def __init__(self, engine: NativeEngine) -> None:
         self._engine = engine
 
+    def snapshot(self) -> tuple[int, int, bool]:
+        """Lee el cursor nativo una sola vez por snapshot."""
+        return self._engine.cursor()
+
     @property
     def x(self) -> int:
-        return int(self._engine.cursor()[0])
+        return self.snapshot()[0]
 
     @property
     def y(self) -> int:
-        return int(self._engine.cursor()[1])
+        return self.snapshot()[1]
 
     @property
     def hidden(self) -> bool:
-        return bool(self._engine.cursor()[2])
+        return self.snapshot()[2]
 
 
 class _Screen:
@@ -158,14 +213,20 @@ class NativeEngine:
     def __init__(self, cols: int, rows: int, scrollback: int) -> None:
         assert rncli_native is not None
         self._vte = rncli_native.NativeVte(int(cols), int(rows), int(scrollback))
+        self._revision = 0
+        self._cursor_cache: tuple[int, int, bool] | None = None
         self.screen = _Screen(self)
         self.blank = BLANK
 
     def feed(self, data: bytes) -> bytes:
+        self._revision += 1
+        self._cursor_cache = None
         return bytes(self._vte.feed(data) or b"")
 
     def resize(self, cols: int, rows: int) -> None:
+        self._revision += 1
         self._vte.resize(int(cols), int(rows))
+        self._cursor_cache = None
 
     def set_cell_size(self, width: int, height: int) -> None:
         setter = getattr(self._vte, "set_cell_size", None)
@@ -186,6 +247,11 @@ class NativeEngine:
             return [BLANK] * self.columns()
         return unpack_row(self._vte.row(int(abs_row)))
 
+    def row_view(self, abs_row: int) -> Sequence[Cell]:
+        if abs_row < 0:
+            return [BLANK] * self.columns()
+        return NativeRow(self._vte.row(int(abs_row)))
+
     def take_damage(self) -> list[tuple[int, int, int]] | None:
         """Filas del viewport que han cambiado (None = toda la pantalla)."""
         damage = self._vte.take_damage()
@@ -194,8 +260,10 @@ class NativeEngine:
         return [(int(line), int(left), int(right)) for line, left, right in damage]
 
     def cursor(self) -> tuple[int, int, bool]:
-        x, y, hidden = self._vte.cursor()
-        return int(x), int(y), bool(hidden)
+        if self._cursor_cache is None:
+            x, y, hidden = self._vte.cursor()
+            self._cursor_cache = (int(x), int(y), bool(hidden))
+        return self._cursor_cache
 
     def app_cursor(self) -> bool:
         return bool(self._vte.app_cursor())
@@ -261,6 +329,9 @@ class PyteEngine:
             row = self.screen.buffer[y]
             return [row[col] for col in range(cols)]
         return [self.blank] * cols
+
+    def row_view(self, abs_row: int) -> Sequence:
+        return self.row(abs_row)
 
     def take_damage(self) -> list[tuple[int, int, int]]:
         """pyte ya marca las líneas sucias del viewport; las pasamos igual que Rust."""

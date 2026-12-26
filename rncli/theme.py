@@ -203,7 +203,7 @@ def app_stylesheet(name: str) -> str:
         border-radius: 6px;
     }}
 
-    QLabel#Hint, QLabel#PaneStatus, QLabel#PanePath, QLabel#PromptHint,
+    QLabel#Hint, QLabel#PaneStatus, QLabel#PanePath,
     QLabel#FileBrowserSelection {{
         color: {muted};
     }}
@@ -507,8 +507,20 @@ def app_stylesheet(name: str) -> str:
     }}
 
     QCheckBox {{
+        color: {pal['fg']};
         spacing: 8px;
         padding: 2px 0;
+    }}
+    QCheckBox::indicator {{
+        width: 14px;
+        height: 14px;
+        background: {raised};
+        border: 1px solid {pal['border']};
+        border-radius: 3px;
+    }}
+    QCheckBox::indicator:checked {{
+        background: {pal['accent']};
+        border-color: {pal['accent']};
     }}
     QGroupBox {{
         border: 1px solid {pal['border']};
@@ -522,6 +534,13 @@ def app_stylesheet(name: str) -> str:
         left: 10px;
         padding: 0 6px;
         color: {pal['fg']};
+    }}
+
+    QScrollArea,
+    QScrollArea > QWidget > QWidget {{
+        background: {pal['bg']};
+        color: {pal['fg']};
+        border: none;
     }}
 
     QScrollBar:vertical {{
@@ -561,36 +580,6 @@ def app_stylesheet(name: str) -> str:
     }}
     QScrollBar::add-page, QScrollBar::sub-page {{
         background: transparent;
-    }}
-
-    QWidget#PromptContainer {{
-        background: {surface};
-        border-top: 1px solid {pal['border']};
-    }}
-    QWidget#PromptContainer[hostMode="true"] {{
-        background: {hover};
-        border-top: 2px solid {pal['accent']};
-    }}
-    QLabel#PromptIcon {{
-        color: {pal['green']};
-        font-weight: 600;
-        font-size: 15px;
-        padding: 0 2px;
-    }}
-    QLineEdit#PromptBar {{
-        background: {raised};
-        color: {pal['fg']};
-        border: 1px solid {pal['border']};
-        border-radius: 8px;
-        padding: 8px 12px;
-        font-family: monospace;
-        font-size: 13px;
-    }}
-    QLineEdit#PromptBar:focus {{
-        border-color: {pal['accent']};
-    }}
-    QLineEdit#PromptBar[hostMode="true"] {{
-        border-color: {pal['accent']};
     }}
 
     QFrame#Pane {{

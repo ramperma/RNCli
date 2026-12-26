@@ -21,7 +21,6 @@ from PySide6.QtWidgets import (
     QDockWidget,
     QHBoxLayout,
     QLabel,
-    QLineEdit,
     QMainWindow,
     QMenu,
     QMessageBox,
@@ -106,41 +105,6 @@ class PaneDropTabBar(QTabBar):
         QTimer.singleShot(0, lambda i=index, p=pane: self.paneDroppedOnTab.emit(i, p))
 
 
-class PromptBar(QLineEdit):
-    """Barra inferior para enviar un texto al panel activo (o a todos)."""
-
-    submitted = Signal(str, bool)
-
-    def __init__(self, parent=None) -> None:
-        super().__init__(parent)
-        self._normal_placeholder = "Escribe y pulsa Enter para enviarlo al panel activo"
-        self._host_placeholder = "MODO RNCli · atajos del chasis activos · Host Key para volver"
-        self.setPlaceholderText(
-            self._normal_placeholder
-        )
-
-    def set_host_mode(self, enabled: bool, hint: str = "Host Key") -> None:
-        self.setProperty("hostMode", bool(enabled))
-        if enabled:
-            self._host_placeholder = (
-                f"MODO RNCli · atajos del chasis activos · {hint} para volver"
-            )
-        self.setPlaceholderText(self._host_placeholder if enabled else self._normal_placeholder)
-        self.style().unpolish(self)
-        self.style().polish(self)
-        self.update()
-
-    def keyPressEvent(self, event) -> None:  # noqa: N802
-        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-            to_all = bool(event.modifiers() & Qt.KeyboardModifier.ControlModifier)
-            text = self.text()
-            if text.strip():
-                self.submitted.emit(text, to_all)
-                self.clear()
-            return
-        super().keyPressEvent(event)
-
-
 class ModeToast(QLabel):
     """Aviso flotante semitransparente (OSD) sobre las terminales para los cambios de modo."""
 
@@ -221,11 +185,10 @@ class MainWindow(QMainWindow):
         self._build_tabs()
         self._build_file_browser()
         self._build_statusbar()
-        self._build_prompt()
         # Los atajos del chasis viven en el espacio Ctrl+Shift+letra / Alt+dígito / F,
         # que los agentes no usan, así que están siempre activos. Ctrl derecho abre
         # el MODO AGENTE: los atajos del chasis se apagan y todas las teclas van al
-        # agente. El MODO RNCli (menús, barra y ratón) tiene su propio atajo.
+        # agente. El MODO RNCli (menús y atajos) tiene su propio atajo.
         self._restore_geometry()
 
         self._restore_or_create_session()
@@ -268,8 +231,8 @@ class MainWindow(QMainWindow):
         if not self._host_mode and is_host_key(event, self.settings) and not isinstance(
             focus, TerminalWidget
         ):
-            # La Host Key también funciona con el foco en la barra inferior o el
-            # explorador (la terminal solo la escucha cuando tiene el foco).
+            # La Host Key también funciona con el foco fuera de la terminal
+            # (el explorador, los menús, etc.).
             self._on_host_key(None)
             event.accept()
             return True
@@ -307,7 +270,7 @@ class MainWindow(QMainWindow):
             if seq in action.shortcuts():
                 return action
         # Copiar/pegar/seleccionar son de nivel terminal (no configurables); en
-        # MODO RNCli el foco está en la barra, así que los atendemos aquí.
+        # MODO RNCli el foco está en el chasis, así que los atendemos aquí.
         fixed = {
             QKeySequence("Ctrl+Shift+C"): self._host_copy_action,
             QKeySequence("Ctrl+Shift+V"): self._host_paste_action,
@@ -397,7 +360,7 @@ class MainWindow(QMainWindow):
         self.addAction(self.act_agent_mode)
 
         # Acciones internas que se disparan desde el Host Key aunque el foco
-        # esté temporalmente en la barra inferior.
+        # esté temporalmente en el chasis (menús, explorador).
         self._host_copy_action = QAction("Copiar", self)
         self._host_copy_action.triggered.connect(lambda: self._terminal_call("copy_selection"))
         self._host_paste_action = QAction("Pegar", self)
@@ -476,9 +439,7 @@ class MainWindow(QMainWindow):
         paste_action.triggered.connect(lambda: self._terminal_call("paste"))
         select_all = QAction("Seleccionar todo  (Ctrl+Shift+A)", self)
         select_all.triggered.connect(lambda: self._terminal_call("select_all"))
-        send_all = QAction("Escribir a todos los paneles", self)
-        send_all.triggered.connect(self.focus_prompt)
-        for action in (copy_action, paste_action, select_all, send_all):
+        for action in (copy_action, paste_action, select_all):
             edit_menu.addAction(action)
 
         view_menu = bar.addMenu("&Ver")
@@ -788,31 +749,6 @@ class MainWindow(QMainWindow):
         bar.addWidget(self.status_left, 1)
         bar.addPermanentWidget(self.status_right)
 
-    def _build_prompt(self) -> None:
-        container = QWidget(self)
-        container.setObjectName("PromptContainer")
-        container.setFixedHeight(52)
-        self.prompt_container = container
-        layout = QHBoxLayout(container)
-        layout.setContentsMargins(14, 8, 14, 8)
-        layout.setSpacing(10)
-
-        self.prompt_icon = QLabel("❯", container)
-        self.prompt_icon.setObjectName("PromptIcon")
-        layout.addWidget(self.prompt_icon)
-
-        self.prompt = PromptBar(container)
-        self.prompt.setObjectName("PromptBar")
-        self.prompt.submitted.connect(self._on_prompt)
-        layout.addWidget(self.prompt, 1)
-
-        self.prompt_hint = QLabel("Enter  ·  panel activo", container)
-        self.prompt_hint.setObjectName("PromptHint")
-        layout.addWidget(self.prompt_hint)
-
-        holder = self.centralWidget()
-        holder.layout().addWidget(container)
-
     def _restore_geometry(self) -> None:
         geometry = (load_session() or {}).get("geometry") if self._restore_session else None
         if isinstance(geometry, str) and geometry:
@@ -840,6 +776,7 @@ class MainWindow(QMainWindow):
                     continue
                 workspace.add_pane(agent, str(pane.get("cwd") or self.settings.start_dir), focus=False)
             if workspace.count():
+                workspace.restore_splitter_sizes(tab.get("splitter_sizes"))
                 created = True
                 if tab.get("broadcast"):
                     workspace.set_broadcast(True)
@@ -847,6 +784,13 @@ class MainWindow(QMainWindow):
                 self._remove_workspace(workspace)
         if not created:
             self.new_tab()
+        active_tab = session.get("active_tab")
+        if (
+            isinstance(active_tab, int)
+            and not isinstance(active_tab, bool)
+            and self.tabs.count()
+        ):
+            self.tabs.setCurrentIndex(max(0, min(active_tab, self.tabs.count() - 1)))
         self._restore_file_browser(session)
 
     def _restore_file_browser(self, session: dict) -> None:
@@ -1346,7 +1290,7 @@ class MainWindow(QMainWindow):
             if not self._host_mode:
                 workspace.focus_terminal()
             else:
-                self.prompt.setFocus(Qt.FocusReason.ShortcutFocusReason)
+                self.menuBar().setFocus(Qt.FocusReason.ShortcutFocusReason)
             for mode, action in self.act_layouts.items():
                 action.setChecked(mode == workspace.layout_mode)
             self.broadcast_button.blockSignals(True)
@@ -1363,7 +1307,6 @@ class MainWindow(QMainWindow):
         if self._host_mode:
             self._toast.show_message("Modo normal  ·  el teclado vuelve a la terminal")
         self._host_mode = False
-        self._set_prompt_host_mode(False)
         self._update_status()
 
     def _on_host_key(self, _pane=None) -> None:
@@ -1427,8 +1370,7 @@ class MainWindow(QMainWindow):
         if self._agent_mode:
             self._set_agent_mode(False)
         self._host_mode = True
-        self._set_prompt_host_mode(True)
-        self.prompt.setFocus(Qt.FocusReason.ShortcutFocusReason)
+        self.menuBar().setFocus(Qt.FocusReason.ShortcutFocusReason)
         hint = self._host_key_hint()
         self._toast.show_message(
             f"MODO RNCli  ·  teclado en el chasis  ·  {hint} para volver"
@@ -1548,17 +1490,6 @@ class MainWindow(QMainWindow):
         if pane is not None and pane.terminal is not None:
             getattr(pane.terminal, method)()
 
-    def focus_prompt(self) -> None:
-        self.prompt.setFocus(Qt.FocusReason.ShortcutFocusReason)
-
-    def _set_prompt_host_mode(self, enabled: bool) -> None:
-        self.prompt.set_host_mode(enabled, self._host_key_hint())
-        self.prompt_container.setProperty("hostMode", bool(enabled))
-        self.prompt_container.style().unpolish(self.prompt_container)
-        self.prompt_container.style().polish(self.prompt_container)
-        self.prompt_container.update()
-        self._update_prompt_hint()
-
     def _sync_layout_buttons(self) -> None:
         workspace = self.workspace()
         mode = workspace.layout_mode if workspace is not None else "1"
@@ -1566,23 +1497,6 @@ class MainWindow(QMainWindow):
             button.blockSignals(True)
             button.setChecked(key == mode)
             button.blockSignals(False)
-
-    def _update_prompt_hint(self) -> None:
-        if self._host_mode:
-            self.prompt_hint.setText(f"{self._host_key_hint()}  ·  salir")
-            return
-        if self._agent_mode:
-            self.prompt_hint.setText(f"{self._agent_mode_hint()}  ·  salir del modo agente")
-            return
-        workspace = self.workspace()
-        pane = workspace.active_pane() if workspace else None
-        if pane is None:
-            self.prompt_hint.setText("Enter  ·  enviar")
-            return
-        if workspace is not None and workspace.broadcast:
-            self.prompt_hint.setText("Enter  ·  todos")
-        else:
-            self.prompt_hint.setText(f"Enter  ·  {pane.agent.name}")
 
     # ------------------------------------------------------------------ ajustes
     def apply_theme(self) -> None:
@@ -1708,26 +1622,9 @@ class MainWindow(QMainWindow):
         )
         self._update_status()
 
-    def _on_prompt(self, text: str, to_all: bool) -> None:
-        workspace = self.workspace()
-        if workspace is None:
-            return
-        if to_all:
-            workspace.send_to_all(text)
-            self.statusBar().showMessage("Enviado a todos los paneles.", 3000)
-        else:
-            pane = workspace.active_pane()
-            if pane is not None:
-                pane.send(text.replace("\n", "\r").encode("utf-8", "replace"))
-                if not pane.is_alive():
-                    self.statusBar().showMessage(
-                        "El panel no está vivo; pulsa Enter en la terminal para reiniciar.", 4000
-                    )
-
     def _update_status(self) -> None:
         workspace = self.workspace()
         self._sync_layout_buttons()
-        self._update_prompt_hint()
         if workspace is None:
             self.status_left.setText("Sin sesión")
             self.status_right.setText("")
@@ -1780,6 +1677,7 @@ class MainWindow(QMainWindow):
                 tabs,
                 bytes(self.saveGeometry().toBase64()).decode(),
                 extra={
+                    "active_tab": self.tabs.currentIndex(),
                     "file_browser": {
                         "visible": self.file_dock.isVisible(),
                         "path": self.file_browser.current_dir,

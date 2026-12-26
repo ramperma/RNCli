@@ -106,7 +106,7 @@ SHORTCUT_LABELS: dict[str, str] = {
     "help": "Atajos y ayuda",
     "toggle_files": "Mostrar u ocultar el explorador",
     "toggle_toolbar": "Mostrar u ocultar la barra de herramientas",
-    "host_mode": "MODO RNCli: teclado para el chasis (menús y barra)",
+    "host_mode": "MODO RNCli: teclado para el chasis (menús y atajos)",
     "layout_1": "Diseño: solo el panel activo",
     "layout_2v": "Diseño: dos paneles en paralelo",
     "layout_2h": "Diseño: dos paneles apilados",

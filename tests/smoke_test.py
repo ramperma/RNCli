@@ -395,16 +395,29 @@ def main() -> int:
         check(False, "el resaltado de selección se ve sobre las celdas con fondo propio")
 
     # --- sesión guardada ---------------------------------------------------------
-    from rncli.config import load_session, save_session
+    from rncli.config import load_session
 
-    state = [workspace.state()]
-    save_session(state, "Z2VvbWV0cmlh")
+    second_workspace = window.new_tab(shell, "/tmp")
+    window.tabs.setCurrentIndex(0)
+    for splitter in workspace._splitters_in_order():
+        sizes = splitter.sizes()
+        if len(sizes) == 2:
+            splitter.setSizes([max(60, sizes[0] - 60), sizes[1] + 60])
+    wait(100)
+    saved_splitter_sizes = [splitter.sizes() for splitter in workspace._splitters_in_order()]
+    window._persist_session()
     restored = load_session()
     check(
         restored.get("tabs", [{}])[0].get("layout") == workspace.layout_mode
         and bool(restored.get("geometry")),
         "la sesión se guarda y se puede restaurar",
     )
+    check(
+        bool(saved_splitter_sizes)
+        and restored.get("tabs", [{}])[0].get("splitter_sizes") == saved_splitter_sizes,
+        "la sesión guarda los tamaños de todos los divisores",
+    )
+    check(restored.get("active_tab") == 0, "la sesión guarda la pestaña activa")
 
     # --- restaurar la sesión en una ventana nueva --------------------------------
     import dataclasses
@@ -425,6 +438,34 @@ def main() -> int:
     check(
         restored_ws is not None and restored_ws.layout_mode == workspace.layout_mode,
         "al reabrir se recupera el diseño guardado",
+    )
+    check(window2.tabs.currentIndex() == 0, "al reabrir se recupera la pestaña activa")
+
+    restored_splitter_sizes = (
+        [splitter.sizes() for splitter in restored_ws._splitters_in_order()]
+        if restored_ws is not None
+        else []
+    )
+
+    def proportions(sizes: list[int]) -> list[float]:
+        total = sum(sizes)
+        return [size / total for size in sizes] if total else []
+
+    check(
+        len(restored_splitter_sizes) == len(saved_splitter_sizes)
+        and all(
+            len(actual) == len(expected)
+            and all(
+                abs(actual_ratio - expected_ratio) < 0.03
+                for actual_ratio, expected_ratio in zip(
+                    proportions(actual), proportions(expected), strict=False
+                )
+            )
+            for actual, expected in zip(
+                restored_splitter_sizes, saved_splitter_sizes, strict=False
+            )
+        ),
+        "al reabrir se conservan las proporciones de los divisores",
     )
 
     # --- ajustes en caliente ------------------------------------------------------
@@ -447,6 +488,9 @@ def main() -> int:
     window2.shutdown()
     wait(200)
     window2.deleteLater()
+
+    window._remove_workspace(second_workspace)
+    window.tabs.setCurrentIndex(0)
 
     # --- detección de ejecutables ------------------------------------------------
     from rncli.shell_env import login_path, resolve_executable
@@ -857,7 +901,14 @@ def main() -> int:
         SettingsCls.from_dict({"theme": "modern_dark"}).theme == "modern_dark",
         "config.json acepta el tema modern_dark",
     )
-    check(hasattr(window, "prompt") and window.prompt.objectName() == "PromptBar", "la barra de escritura está montada")
+    check(
+        not hasattr(window, "prompt")
+        and not hasattr(window, "prompt_toggle")
+        and not hasattr(window, "prompt_container")
+        and not hasattr(window, "prompt_icon")
+        and not hasattr(window, "prompt_hint"),
+        "la barra de escritura rápida se eliminó",
+    )
     check(
         hasattr(window, "layout_buttons")
         and list(window.layout_buttons) == ["1", "2v", "2h", "4", "6", "all"],
@@ -916,13 +967,7 @@ def main() -> int:
     from rncli.theme import THEME_LABELS, app_stylesheet
 
     check("modern_dark" in THEME_LABELS, "ajustes lista el tema Grafito")
-    check("PromptContainer" in app_stylesheet("oscuro"), "el estilo incluye la barra de escritura")
-    try:
-        window._on_prompt("echo RNCLI-PROMPT-OK", False)
-        prompt_send_ok = True
-    except Exception:
-        prompt_send_ok = False
-    check(prompt_send_ok, "enviar desde la barra de escritura no falla")
+    check("PromptContainer" not in app_stylesheet("oscuro"), "el estilo no incluye la barra eliminada")
 
     tab_ev = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Tab, Qt.KeyboardModifier.NoModifier, "\t")
     check(tab_sequence(tab_ev) == b"\t", "Tab se envía al agente (cursor-agent)")
@@ -1034,7 +1079,7 @@ def main() -> int:
 
     # Con el foco fuera de la terminal, la Host Key alterna el MODO AGENTE
     window._host_mode = False
-    window.prompt.setFocus(Qt.FocusReason.OtherFocusReason)
+    window.menuBar().setFocus()
     wait(50)
     check(
         window.eventFilter(window, FakeKey(105)) is True and window._agent_mode,
@@ -1061,10 +1106,22 @@ def main() -> int:
     # MODO RNCli: atajo propio que entra y sale (no depende de la Host Key)
     window.act_host_mode.trigger()
     check(window._host_mode, "Ctrl+Shift+Space (act_host_mode) abre MODO RNCli")
+    wait(20)
+    check(
+        window.focusWidget() is window.menuBar(),
+        "en MODO RNCli el foco queda en el menú principal",
+    )
     window.act_host_mode.trigger()
     check(not window._host_mode, "Ctrl+Shift+Space otra vez devuelve el teclado a la terminal")
     window._return_keyboard_to_terminal()
     check(not window._host_mode, "la Host Key vuelve a devolver el teclado a la terminal")
+    wait(20)
+    pane = window.workspace().active_pane() if window.workspace() else None
+    if pane is not None and pane.terminal is not None:
+        check(
+            window.focusWidget() is pane.terminal,
+            "al salir de MODO RNCli el foco vuelve a la terminal",
+        )
     window.settings = config.settings
 
     target = workspace.add_pane(shell, "/tmp")

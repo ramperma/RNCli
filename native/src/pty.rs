@@ -21,6 +21,7 @@ pub struct NativePty {
     rows: u16,
     dead: bool,
     code: Option<i32>,
+    read_buf: Vec<u8>,
 }
 
 fn os_err(message: impl Into<String>) -> PyErr {
@@ -194,6 +195,7 @@ impl NativePty {
                     rows,
                     dead: false,
                     code: None,
+                    read_buf: Vec::with_capacity(65536),
                 })
             }
             Ok(ForkResult::Child) => {
@@ -217,8 +219,12 @@ impl NativePty {
         if self.fd < 0 {
             return Ok(Some(PyBytes::new(py, b"")));
         }
-        let mut buf = vec![0u8; size.max(1).min(65536)];
-        let n = unsafe { libc::read(self.fd, buf.as_mut_ptr().cast(), buf.len()) };
+        let len = size.max(1).min(65536);
+        if self.read_buf.len() < len {
+            self.read_buf.resize(len, 0);
+        }
+        let buf = &mut self.read_buf;
+        let n = unsafe { libc::read(self.fd, buf.as_mut_ptr().cast(), len) };
         if n == 0 {
             return Ok(Some(PyBytes::new(py, b"")));
         }

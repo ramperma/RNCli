@@ -40,6 +40,24 @@ def main() -> int:
     )
     check(colored, "el emulador nativo interpreta SGR")
 
+    view = engine.row_view(0)
+    check(
+        len(view) == engine.columns()
+        and view[0] is view[0]
+        and [cell.data for cell in view] == [cell.data for cell in engine.row(0)],
+        "la fila perezosa conserva la interfaz y cachea celdas",
+    )
+
+    buffer_engine = make_engine(10, 4, 200)
+    buffer_engine.feed(b"ABC\r\n")
+    first_buffer_row = buffer_engine.screen.buffer[0]
+    reused_buffer_row = first_buffer_row is buffer_engine.screen.buffer[0]
+    buffer_engine.feed(b"D\r\n")
+    check(
+        reused_buffer_row and buffer_engine.screen.buffer[0] is not first_buffer_row,
+        "la fachada de buffer reutiliza filas y las invalida al recibir datos",
+    )
+
     engine.feed(b"\x1b[>4;1m\x1b[0mSIN-RAYAS\r\n")
     underlined = sum(
         1

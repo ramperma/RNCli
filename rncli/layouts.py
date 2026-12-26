@@ -75,6 +75,11 @@ class WorkspaceWidget(QWidget):
         self._active = 0
         self._rebuilding = False
         self._grave: list[PaneWidget] = []
+        self._layout_refresh_panes: list[PaneWidget] = []
+        self._layout_refresh_timer = QTimer(self)
+        self._layout_refresh_timer.setSingleShot(True)
+        self._layout_refresh_timer.setInterval(0)
+        self._layout_refresh_timer.timeout.connect(self._flush_layout_refresh)
 
         self._host = QWidget(self)
         self._host.setObjectName("WorkspaceHost")
@@ -478,10 +483,18 @@ class WorkspaceWidget(QWidget):
         for pane in self._panes:
             pane.set_active(pane is active)
 
-    @staticmethod
-    def _refresh_terminals(panes: list[PaneWidget]) -> None:
+    def _refresh_terminals(self, panes: list[PaneWidget]) -> None:
+        """Agrupa los cambios de splitter en un solo pase por panel."""
         for pane in panes:
-            if pane.terminal is not None:
+            if pane.terminal is not None and pane not in self._layout_refresh_panes:
+                self._layout_refresh_panes.append(pane)
+        if self._layout_refresh_panes and not self._layout_refresh_timer.isActive():
+            self._layout_refresh_timer.start(0)
+
+    def _flush_layout_refresh(self) -> None:
+        panes, self._layout_refresh_panes = self._layout_refresh_panes, []
+        for pane in panes:
+            if pane in self._panes and pane.terminal is not None:
                 pane.terminal.refresh_layout()
 
     def _make_column(self, panes: list[PaneWidget]) -> QWidget:
@@ -529,12 +542,6 @@ class WorkspaceWidget(QWidget):
                     other.send(data)
         self.paneInput.emit(pane, data)
 
-    def send_to_all(self, text: str) -> None:
-        data = text.replace("\n", "\r").encode("utf-8", "replace")
-        for pane in self._panes:
-            if pane.is_alive():
-                pane.send(data)
-
     # ------------------------------------------------------------------ ajustes
     def apply_settings(self, settings, theme_name: str) -> None:
         self.settings = settings
@@ -552,11 +559,44 @@ class WorkspaceWidget(QWidget):
             self.title = "Vacía"
         self.titleChanged.emit(self.title)
 
+    def _splitters_in_order(self) -> list[QSplitter]:
+        """Devuelve los splitters visibles en orden de lectura, incluidos los anidados."""
+        if self._host_layout.count() == 0:
+            return []
+        root = self._host_layout.itemAt(0).widget()
+        splitters: list[QSplitter] = []
+
+        def visit(widget) -> None:
+            if not isinstance(widget, QSplitter):
+                return
+            splitters.append(widget)
+            for index in range(widget.count()):
+                visit(widget.widget(index))
+
+        visit(root)
+        return splitters
+
+    def restore_splitter_sizes(self, saved_sizes) -> None:
+        """Restaura tamaños guardados e ignora estados incompatibles."""
+        if not isinstance(saved_sizes, list):
+            return
+        for splitter, sizes in zip(self._splitters_in_order(), saved_sizes, strict=False):
+            if not isinstance(sizes, list) or len(sizes) != splitter.count():
+                continue
+            try:
+                values = [int(size) for size in sizes]
+                if any(size < 0 for size in values):
+                    continue
+                splitter.setSizes(values)
+            except (TypeError, ValueError, OverflowError):
+                continue
+
     def state(self) -> dict:
         return {
             "title": self.title,
             "layout": self.layout_mode,
             "broadcast": self.broadcast,
+            "splitter_sizes": [splitter.sizes() for splitter in self._splitters_in_order()],
             "panes": [
                 {
                     "agent": pane.agent.id,

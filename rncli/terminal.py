@@ -7,6 +7,8 @@ import os
 import re
 import shlex
 import unicodedata
+from collections import OrderedDict
+from collections.abc import Sequence
 
 from PySide6.QtCore import QEvent, QPointF, QRect, Qt, QTimer, Signal
 from PySide6.QtGui import (
@@ -17,11 +19,12 @@ from PySide6.QtGui import (
     QPainter,
     QPalette,
     QPixmap,
+    QRegion,
 )
 from PySide6.QtWidgets import QApplication, QScrollBar, QWidget
 
 from .theme import brighten, resolve_color, theme
-from .vt_engine import make_engine
+from .vt_engine import Cell, make_engine
 
 PAD_X = 6
 PAD_Y = 4
@@ -207,23 +210,40 @@ class GlyphAtlas:
 
     def __init__(self, widget: "TerminalWidget") -> None:
         self._widget = widget
-        self._cache: dict[tuple, QPixmap] = {}
+        self._cache: OrderedDict[tuple, QPixmap] = OrderedDict()
         self._dpr = 0.0
         self._cell = (0, 0)
 
     def clear(self) -> None:
         self._cache.clear()
 
-    def pixmap(self, glyph: str, font: QFont, color: QColor, style: int) -> QPixmap:
-        dpr = self._widget.devicePixelRatioF() or 1.0
-        cell = (max(1, int(self._widget._cell_w)), max(1, int(self._widget._cell_h)))
+    def pixmap(
+        self,
+        glyph: str,
+        font: QFont,
+        color: QColor,
+        style: int,
+        *,
+        color_key: int | None = None,
+        metrics: tuple[float, tuple[int, int]] | None = None,
+    ) -> QPixmap:
+        # El pintado por corrida ya conoce estos valores; evitar repetir las
+        # llamadas a Qt y QColor para cada carácter de la pantalla.
+        if metrics is None:
+            dpr = self._widget.devicePixelRatioF() or 1.0
+            cell = (max(1, int(self._widget._cell_w)), max(1, int(self._widget._cell_h)))
+        else:
+            dpr, cell = metrics
         if dpr != self._dpr or cell != self._cell:
             # Otra densidad de pantalla u otro tamaño de celda: lo cacheado no vale.
             self._cache.clear()
             self._dpr, self._cell = dpr, cell
-        key = (glyph, style, color.rgba())
+        if color_key is None:
+            color_key = color.rgba()
+        key = (glyph, style, color_key)
         cached = self._cache.get(key)
         if cached is not None:
+            self._cache.move_to_end(key)
             return cached
         pixmap = QPixmap(int(cell[0] * dpr), int(cell[1] * dpr))
         pixmap.setDevicePixelRatio(dpr)
@@ -236,7 +256,7 @@ class GlyphAtlas:
         painter.drawText(QPointF(0, self._widget._ascent), glyph)
         painter.end()
         if len(self._cache) >= self.MAX_ENTRIES:
-            self._cache.clear()
+            self._cache.popitem(last=False)
         self._cache[key] = pixmap
         return pixmap
 
@@ -276,8 +296,9 @@ class TerminalWidget(QWidget):
         # Caché de pintado: glifos rasterizados y filas del motor ya convertidas.
         # Se invalidan por daño (motor), cambio de tamaño o recorte del historial.
         self._atlas = GlyphAtlas(self)
-        self._row_cache: dict[int, list] = {}
+        self._row_cache: OrderedDict[int, Sequence[Cell]] = OrderedDict()
         self._row_cache_cap = 0
+        self._layout_size: tuple[int, int] | None = None
         self._history_watermark = 0
         self._cursor_mark: tuple[int, int, bool] | None = None
         self._scrollbar_state: tuple[int, int, int] | None = None
@@ -384,21 +405,27 @@ class TerminalWidget(QWidget):
         palette.setColor(QPalette.ColorRole.Base, self._bg_default)
         self.setPalette(palette)
 
-    def _apply_size(self) -> None:
+    def _apply_size(self) -> bool:
         cols = max(2, int((self.width() - 2 * PAD_X) // self._cell_w))
         rows = max(2, int((self.height() - 2 * PAD_Y) // self._cell_h))
-        if (cols, rows) != (self._engine.columns(), self._engine.lines()):
+        requested = (cols, rows)
+        engine_size = (self._engine.columns(), self._engine.lines())
+        if requested == engine_size and requested == self._layout_size:
+            return False
+        if requested != engine_size:
             self._engine.resize(cols, rows)
             self.session.resize(cols, rows)
             self._scroll_offset = min(self._scroll_offset, self._history_len())
             # El reflujo cambia las filas: la caché de pintado ya no vale.
             self._row_cache.clear()
             self._row_cache_cap = max(64, 3 * int(rows))
+            self._layout_size = requested
             self._sync_scrollbar()
             self.sizeChanged.emit(cols, rows)
-            self.update()
-        else:
-            self._sync_scrollbar()
+            return True
+        self._layout_size = requested
+        self._sync_scrollbar()
+        return False
 
     def resizeEvent(self, event) -> None:  # noqa: N802 (API Qt)
         super().resizeEvent(event)
@@ -420,8 +447,8 @@ class TerminalWidget(QWidget):
 
     def refresh_layout(self) -> None:
         """Sincroniza filas/columnas después de que un splitter cambie de tamaño."""
-        self._apply_size()
-        self.update()
+        if self._apply_size():
+            self.update()
 
     def sizeHint(self):  # noqa: N802
         from PySide6.QtCore import QSize
@@ -532,6 +559,7 @@ class TerminalWidget(QWidget):
         take = getattr(self._engine, "take_damage", None)
         damage = take() if callable(take) else None
         if damage is None:
+            self._cursor_mark = self._cursor_state()
             self._row_cache.clear()
             if self.isVisible():
                 self.update()
@@ -558,32 +586,37 @@ class TerminalWidget(QWidget):
             else:
                 touched[row] = (min(left, previous[0]), max(right, previous[1]))
 
-        if not self._engine.native:
-            # pyte no marca el cursor al moverse: si cambió de celda, hay que
-            # repintar la celda vieja y la nueva.
-            cursor = self._screen.cursor
-            mark = (int(cursor.x), int(cursor.y), bool(cursor.hidden))
-            if mark != self._cursor_mark:
-                previous, self._cursor_mark = self._cursor_mark, mark
-                for _x, y, _hidden in (mark, previous or (0, -1, True)):
-                    if not (0 <= y < lines):
-                        continue
-                    row = base + y
-                    self._row_cache.pop(row, None)
-                    if visible and base <= row < base + lines:
-                        touched[row] = (0, columns - 1)
+        # Los dos motores pueden mover el cursor sin marcar sus celdas como
+        # daño. Repintamos solo la celda vieja y la nueva, sin invalidar la fila.
+        mark = self._cursor_state()
+        if mark != self._cursor_mark:
+            previous, self._cursor_mark = self._cursor_mark, mark
+            for x, y, hidden in (mark, previous or (0, -1, True)):
+                if hidden or not (0 <= y < lines):
+                    continue
+                row = base + y
+                if not visible or not (base <= row < base + lines):
+                    continue
+                x = max(0, min(columns - 1, x))
+                previous_range = touched.get(row)
+                if previous_range is None:
+                    touched[row] = (x, x)
+                else:
+                    touched[row] = (min(x, previous_range[0]), max(x, previous_range[1]))
 
         if visible and touched:
-            pending: QRect | None = None
+            pending: QRegion | None = None
             for row, (left, right) in touched.items():
-                chunk = QRect(
-                    int(PAD_X + left * cell_w),
-                    int(PAD_Y + (row - base) * cell_h),
-                    (right - left + 1) * cell_w,
-                    cell_h,
+                chunk = QRegion(
+                    QRect(
+                        int(PAD_X + left * cell_w),
+                        int(PAD_Y + (row - base) * cell_h),
+                        (right - left + 1) * cell_w,
+                        cell_h,
+                    )
                 )
                 pending = chunk if pending is None else pending.united(chunk)
-            if pending is not None:
+            if pending is not None and not pending.isEmpty():
                 self.update(pending)
 
     def feed_text(self, text: str) -> None:
@@ -610,12 +643,18 @@ class TerminalWidget(QWidget):
             # Parpadear no cambia el contenido: basta con repintar la celda.
             self.update(rect)
 
+    def _cursor_state(self) -> tuple[int, int, bool]:
+        snapshot = getattr(self._screen.cursor, "snapshot", None)
+        if callable(snapshot):
+            return snapshot()
+        cursor = self._screen.cursor
+        return int(cursor.x), int(cursor.y), bool(cursor.hidden)
+
     def _cursor_rect(self) -> QRect | None:
         """Celda exacta del cursor, para repintados parciales (parpadeo)."""
-        if self._screen.cursor.hidden or self._scroll_offset != 0:
+        x, y, hidden = self._cursor_state()
+        if hidden or self._scroll_offset != 0:
             return None
-        x = int(self._screen.cursor.x)
-        y = int(self._screen.cursor.y)
         if not (0 <= x < self._screen.columns and 0 <= y < self._screen.lines):
             return None
         cell_w = max(1, int(self._cell_w))
@@ -763,9 +802,8 @@ class TerminalWidget(QWidget):
 
     def inputMethodQuery(self, query: Qt.InputMethodQuery) -> object:  # noqa: N802
         if query == Qt.InputMethodQuery.ImCursorRectangle:
-            cx, cy = self._screen.cursor.x, self._screen.cursor.y
+            cx, cy, _hidden = self._cursor_state()
             cell_w, cell_h = max(1, int(self._cell_w)), max(1, int(self._cell_h))
-            base = self._history_len() - self._scroll_offset
             return QRect(int(PAD_X + cx * cell_w), int(PAD_Y + cy * cell_h), cell_w, cell_h)
         if query == Qt.InputMethodQuery.ImFont:
             return self._font
@@ -1074,7 +1112,7 @@ class TerminalWidget(QWidget):
         """Reenvía la rueda a la TUI como secuencias de ratón (rueda arriba=64, abajo=65)."""
         cell = self._cell_at(pos.x(), pos.y())
         if cell is None:
-            col, row = int(self._screen.cursor.x), int(self._screen.cursor.y)
+            col, row, _hidden = self._cursor_state()
         else:
             col = cell[1]
             row = cell[0] - (self._history_len() - self._scroll_offset)
@@ -1130,18 +1168,25 @@ class TerminalWidget(QWidget):
         """Fila (histórica o viva) como lista de Char, una por columna."""
         return self._engine.row(abs_row)
 
-    def _row_for_paint(self, abs_row: int) -> list:
+    def _row_for_paint(self, abs_row: int) -> Sequence[Cell]:
         """Fila para pintar, reutilizando lo ya convertido si sigue valiendo.
 
-        La caché se invalida por daño del motor (solo las filas tocadas), así que
-        un repintado no vuelve a pedir 45 filas al motor por 2 que cambiaron.
+        Las regiones parciales pueden convertir solo las celdas visitadas. Un
+        repintado completo materializa la fila para no pagar ese overhead.
+        `_paint_lazy` se establece en `paintEvent` sin cambiar esta firma:
+        algunas pruebas y subclassings sustituyen este método sólo por fila.
         """
+        lazy = getattr(self, "_paint_lazy", True)
         cached = self._row_cache.get(abs_row)
         if cached is not None:
+            if not lazy and not isinstance(cached, list):
+                cached = list(cached)
+                self._row_cache[abs_row] = cached
+            self._row_cache.move_to_end(abs_row)
             return cached
-        row = self._engine.row(abs_row)
+        row = self._engine.row_view(abs_row) if lazy else self._engine.row(abs_row)
         if len(self._row_cache) >= self._row_cache_cap:
-            self._row_cache.clear()
+            self._row_cache.popitem(last=False)
         self._row_cache[abs_row] = row
         return row
 
@@ -1173,18 +1218,18 @@ class TerminalWidget(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
         painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
         pal = self._palette
-        region = event.rect()
-        painter.fillRect(region, self._bg_default)
+        region = event.region()
+        if region.isEmpty():
+            region = QRegion(self.rect())
+        bounds = region.boundingRect()
+        painter.setClipRegion(region)
+        painter.fillRect(bounds, self._bg_default)
 
         cell_w, cell_h = max(1, int(self._cell_w)), max(1, int(self._cell_h))
         columns = self._screen.columns
         lines = self._screen.lines
         # Repintado parcial: Qt puede pedir solo una región (parpadeo del cursor,
         # daño de una fila…). Se calcula qué celdas caen dentro y se pinta solo eso.
-        first = max(0, int((region.top() - PAD_Y) // cell_h))
-        last = min(lines - 1, int((region.bottom() - PAD_Y) // cell_h))
-        first_col = max(0, int((region.left() - PAD_X) // cell_w))
-        last_col = min(columns - 1, int((region.right() - PAD_X) // cell_w))
         base = self._history_len() - self._scroll_offset
         sel_rows = self._selection_rows()
         sel_start, sel_end = (
@@ -1193,7 +1238,17 @@ class TerminalWidget(QWidget):
             else (None, None)
         )
 
-        if first <= last and first_col <= last_col:
+        # QRegion puede contener rectángulos disjuntos: hay que recorrerlos
+        # individualmente, no su rectángulo envolvente.
+        for paint_rect in list(region) or [self.rect()]:
+            first = max(0, int((paint_rect.top() - PAD_Y) // cell_h))
+            last = min(lines - 1, int((paint_rect.bottom() - PAD_Y) // cell_h))
+            first_col = max(0, int((paint_rect.left() - PAD_X) // cell_w))
+            last_col = min(columns - 1, int((paint_rect.right() - PAD_X) // cell_w))
+            if first > last or first_col > last_col:
+                continue
+            full_paint = paint_rect == self.rect()
+            self._paint_lazy = not full_paint
             for row in range(first, last + 1):
                 y = int(PAD_Y + row * cell_h)
                 chars = self._row_for_paint(base + row)
@@ -1239,16 +1294,16 @@ class TerminalWidget(QWidget):
 
         # Cursor: solo en el terminal con foco, y del tamaño exacto de la celda
         # para no dejar un pixel extra en la celda vecina.
-        if (
-            self.hasFocus()
-            and self._cursor_on
-            and not self._screen.cursor.hidden
-            and self._scroll_offset == 0
-        ):
-            cx = self._screen.cursor.x
-            cy = self._screen.cursor.y
+        cursor_state = (
+            self._cursor_state()
+            if self.hasFocus() and self._cursor_on and self._scroll_offset == 0
+            else None
+        )
+        if cursor_state is not None and not cursor_state[2]:
+            cx, cy, _hidden = cursor_state
             if 0 <= cy < lines and 0 <= cx < columns:
                 rect_cursor = QRect(int(PAD_X + cx * cell_w), int(PAD_Y + cy * cell_h), cell_w, cell_h)
+                self._paint_lazy = True
                 chars = self._row_for_paint(base + cy)
                 char = chars[cx].data or " "
                 painter.fillRect(rect_cursor, self._cursor_color)
@@ -1310,11 +1365,23 @@ class TerminalWidget(QWidget):
         # el glifo no invade la vecina (lo que antes exigía clip por glifo). Los
         # espacios no tienen tinta: se saltan (el fondo ya está pintado).
         atlas = self._atlas
+        atlas_metrics = None
+        color_key = None
         for index, glyph in enumerate(content):
             if glyph == " ":
                 continue
+            if atlas_metrics is None:
+                atlas_metrics = (
+                    self.devicePixelRatioF() or 1.0,
+                    (cell_w, cell_h),
+                )
+                color_key = fg.rgba()
             painter.drawPixmap(
-                origin_x + index * cell_w, origin_y, atlas.pixmap(glyph, font, fg, style)
+                origin_x + index * cell_w,
+                origin_y,
+                atlas.pixmap(
+                    glyph, font, fg, style, color_key=color_key, metrics=atlas_metrics
+                ),
             )
 
         if underscore or strikethrough:
