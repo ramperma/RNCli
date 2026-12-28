@@ -1356,6 +1356,7 @@ class ShortcutsDialog(QDialog):
     STATIC_ROWS: ClassVar[list[tuple[str, str | None]]] = [
         ("Paneles", None),
         ("Arrastrar cabecera del panel", "Reordenar en la pestaña o soltar en otra pestaña (el proceso sigue vivo)"),
+        ("▼ / ▲ en la cabecera del panel", "Oculta todo el terminal (p. ej. Bash) abajo; quedan la flecha y el nombre para volver a mostrarlo"),
         ("Terminal", None),
         ("Ctrl+Shift+C / Ctrl+Shift+V / Ctrl+Shift+A", "Copiar / pegar / seleccionar todo (apagados en MODO AGENTE)"),
         ("Tab / Shift+Tab", "Siempre al terminal seleccionado (cursor-agent, Pi…)"),

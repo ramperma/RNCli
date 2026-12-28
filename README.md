@@ -125,7 +125,10 @@ comparar respuestas. Se desactiva con el mismo atajo.
 El panel **Explorador** aparece a la izquierda y se puede arrastrar a la derecha, cerrar o
 volver a abrir desde `Ver` / el botón **Explorador** o con `Ctrl+Shift+E`. La barra de
 herramientas se oculta con el botón **Ocultar**, `Ver → Barra de herramientas` o
-`Ctrl+Shift+H` para ganar espacio en portátiles. Ambos atajos son configurables en
+`Ctrl+Shift+H` para ganar espacio en portátiles. Un terminal (por ejemplo **Bash**)
+se pliega entero con la flecha **▼** de su cabecera: baja a una tira inferior y
+los terminales de trabajo de arriba ocupan el hueco. Quedan **▲** y el **nombre**
+del terminal para volver a mostrarlo. El atajo de la barra es configurable en
 `Ajustes → Atajos`.
 
 * Muestra **carpetas y archivos** (imágenes, PDF, texto o cualquier otro).
@@ -166,6 +169,7 @@ herramientas se oculta con el botón **Ocultar**, `Ver → Barra de herramientas
 | `Ctrl+Shift+R` | Reiniciar el agente activo (`Enter` en una terminal terminada) |
 | `Ctrl+Shift+E` | Mostrar u ocultar el **Explorador** |
 | `Ctrl+Shift+H` | Mostrar u ocultar la **barra de herramientas** |
+| **▼** en la cabecera | Ocultar ese **terminal entero** (p. ej. Bash) a una tira abajo; **▲** y el nombre lo restauran |
 | `Ctrl++` / `Ctrl+-` / `Ctrl+0` | Tamaño de letra |
 | `F11` | Pantalla completa |
 | `F1` | Todos los atajos |

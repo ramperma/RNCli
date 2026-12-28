@@ -774,7 +774,13 @@ class MainWindow(QMainWindow):
                     agent = self._agent_from_state(pane)
                 if agent is None:
                     continue
-                workspace.add_pane(agent, str(pane.get("cwd") or self.settings.start_dir), focus=False)
+                added = workspace.add_pane(
+                    agent, str(pane.get("cwd") or self.settings.start_dir), focus=False
+                )
+                if pane.get("collapsed"):
+                    added.set_collapsed(True)
+            if any(item.collapsed for item in workspace.panes()):
+                workspace._rebuild()
             if workspace.count():
                 workspace.restore_splitter_sizes(tab.get("splitter_sizes"))
                 created = True

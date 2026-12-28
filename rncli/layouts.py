@@ -91,6 +91,14 @@ class WorkspaceWidget(QWidget):
         self._layout.setSpacing(0)
         self._layout.addWidget(self._host, 1)
 
+        self._tray = QWidget(self)
+        self._tray.setObjectName("CollapseTray")
+        self._tray_layout = QVBoxLayout(self._tray)
+        self._tray_layout.setContentsMargins(10, 0, 10, 10)
+        self._tray_layout.setSpacing(4)
+        self._layout.addWidget(self._tray, 0)
+        self._tray.hide()
+
         self._placeholder = QLabel(
             "Esta pestaña está vacía\n\nCtrl+Shift+T  ·  nuevo panel", self._host
         )
@@ -106,26 +114,36 @@ class WorkspaceWidget(QWidget):
     def count(self) -> int:
         return len(self._panes)
 
-    def active_pane(self) -> PaneWidget | None:
-        if not self._panes:
-            return None
-        self._active = max(0, min(self._active, len(self._panes) - 1))
-        return self._panes[self._active]
+    def expanded_panes(self) -> list[PaneWidget]:
+        return [pane for pane in self._panes if not pane.collapsed]
 
     def visible_panes(self) -> list[PaneWidget]:
-        if not self._panes:
+        expanded = self.expanded_panes()
+        if not expanded:
             return []
         cap = LAYOUT_CAPS.get(self.layout_mode, 1)
         if cap is None:
-            cap = len(self._panes)
-        cap = min(cap, len(self._panes))
+            cap = len(expanded)
+        cap = min(cap, len(expanded))
         # Nunca rotar la lista al cambiar el foco: la posición física es una
         # decisión del usuario, no del programa. Solo el modo de una ventana
         # muestra exclusivamente el panel activo.
         if self.layout_mode == "1":
             active = self.active_pane()
             return [active] if active is not None else []
-        return self._panes[:cap]
+        return expanded[:cap]
+
+    def active_pane(self) -> PaneWidget | None:
+        if not self._panes:
+            return None
+        self._active = max(0, min(self._active, len(self._panes) - 1))
+        pane = self._panes[self._active]
+        if not pane.collapsed:
+            return pane
+        for other in self._panes:
+            if not other.collapsed:
+                return other
+        return None
 
     # ------------------------------------------------------------------ paneles
     def add_pane(self, agent: Agent, cwd: str = "", focus: bool = True) -> PaneWidget:
@@ -150,6 +168,7 @@ class WorkspaceWidget(QWidget):
         pane.directoryDropped.connect(self._on_directory_drop)
         pane.filesDropped.connect(self._on_files_drop)
         pane.paneMoveDropped.connect(self._on_pane_move_drop)
+        pane.collapseToggleRequested.connect(self._on_collapse_toggle)
         if pane.terminal is not None:
             pane.terminal.agent_mode = self.agent_mode
         if index is None or index >= len(self._panes):
@@ -207,6 +226,7 @@ class WorkspaceWidget(QWidget):
             (pane.directoryDropped, self._on_directory_drop),
             (pane.filesDropped, self._on_files_drop),
             (pane.paneMoveDropped, self._on_pane_move_drop),
+            (pane.collapseToggleRequested, self._on_collapse_toggle),
         ):
             try:
                 signal.disconnect(slot)
@@ -292,20 +312,20 @@ class WorkspaceWidget(QWidget):
         self._focus_terminal()
 
     def focus_next(self) -> None:
-        if len(self._panes) < 2:
-            return
-        self._active = (self._active + 1) % len(self._panes)
-        if self.layout_mode == "1":
-            self._rebuild()
-        else:
-            self._update_active_styles()
-        self._focus_terminal()
-        self.activeChanged.emit(self.active_pane())
+        self._cycle_focus(1)
 
     def focus_prev(self) -> None:
-        if len(self._panes) < 2:
+        self._cycle_focus(-1)
+
+    def _cycle_focus(self, step: int) -> None:
+        expanded = [index for index, pane in enumerate(self._panes) if not pane.collapsed]
+        if len(expanded) < 2:
             return
-        self._active = (self._active - 1) % len(self._panes)
+        try:
+            pos = expanded.index(self._active)
+        except ValueError:
+            pos = 0 if step > 0 else -1
+        self._active = expanded[(pos + step) % len(expanded)]
         if self.layout_mode == "1":
             self._rebuild()
         else:
@@ -343,6 +363,25 @@ class WorkspaceWidget(QWidget):
 
     def _on_pane_move_drop(self, source: PaneWidget, target: PaneWidget | None, edge: str) -> None:
         self.paneMoveDropped.emit(source, target, edge)
+
+    def _on_collapse_toggle(self, pane: PaneWidget) -> None:
+        """Pliega el terminal a la tira inferior, o lo devuelve al mosaico."""
+        if pane not in self._panes:
+            return
+        pane.set_collapsed(not pane.collapsed)
+        if pane.collapsed:
+            expanded = self.expanded_panes()
+            if expanded:
+                current = self._panes[self._active] if 0 <= self._active < len(self._panes) else None
+                if current is None or current.collapsed:
+                    self._active = self._panes.index(expanded[0])
+        else:
+            self._active = self._panes.index(pane)
+        self._rebuild()
+        self.panesChanged.emit()
+        self.activeChanged.emit(self.active_pane())
+        self._focus_terminal()
+        self._update_title()
 
     def dragEnterEvent(self, event) -> None:  # noqa: N802
         source = dragging_pane()
@@ -434,49 +473,53 @@ class WorkspaceWidget(QWidget):
             widget.deleteLater()
 
         visible = self.visible_panes()
+        collapsed = [pane for pane in self._panes if pane.collapsed]
         pal = theme(self.settings.theme)
 
         if not self._panes:
             self._placeholder.setVisible(True)
             self._placeholder.setStyleSheet(f"#Placeholder {{ color: {pal['brightblack']}; }}")
             self._host_layout.addWidget(self._placeholder, 1)
+            self._fill_tray([])
             return
 
         self._placeholder.setVisible(False)
-        if not visible:
-            return
+        self._host_layout.setContentsMargins(10, 10, 10, 4 if collapsed else 10)
 
-        cols = self._grid_columns(len(visible))
-        if self.layout_mode == "2h":
-            root: QWidget = self._make_column(visible)
-        elif len(visible) == 1:
-            root = visible[0]
-        elif cols >= len(visible):
-            root = self._make_row(visible)
-        else:
-            rows = [visible[i : i + cols] for i in range(0, len(visible), cols)]
-            if len(rows) == 1:
-                root = self._make_row(rows[0])
+        if visible:
+            cols = self._grid_columns(len(visible))
+            if self.layout_mode == "2h":
+                root: QWidget = self._make_column(visible)
+            elif len(visible) == 1:
+                root = visible[0]
+            elif cols >= len(visible):
+                root = self._make_row(visible)
             else:
-                splitter = QSplitter(Qt.Orientation.Vertical, self._host)
-                splitter.setChildrenCollapsible(False)
-                splitter.setHandleWidth(SPLITTER_HANDLE)
-                for index, row in enumerate(rows):
-                    splitter.addWidget(self._make_row(row))
-                    splitter.setStretchFactor(index, 1)
-                splitter.splitterMoved.connect(lambda *_: self._refresh_terminals(visible))
-                self._equalize(splitter)
-                root = splitter
+                rows = [visible[i : i + cols] for i in range(0, len(visible), cols)]
+                if len(rows) == 1:
+                    root = self._make_row(rows[0])
+                else:
+                    splitter = QSplitter(Qt.Orientation.Vertical, self._host)
+                    splitter.setChildrenCollapsible(False)
+                    splitter.setHandleWidth(SPLITTER_HANDLE)
+                    for index, row in enumerate(rows):
+                        splitter.addWidget(self._make_row(row))
+                        splitter.setStretchFactor(index, 1)
+                    splitter.splitterMoved.connect(lambda *_: self._refresh_terminals(visible))
+                    self._equalize(splitter)
+                    root = splitter
 
-        self._host_layout.addWidget(root, 1)
-        root.show()
-        for pane in visible:
-            pane.show()
-            pane.set_broadcast(self.broadcast)
-        self._update_active_styles()
-        # Tras añadir el root al layout, Qt calcula su geometría al volver al
-        # event loop. Esta segunda pasada evita el primer frame recortado.
-        QTimer.singleShot(0, lambda p=list(visible): self._refresh_terminals(p))
+            self._host_layout.addWidget(root, 1)
+            root.show()
+            for pane in visible:
+                pane.show()
+                pane.set_broadcast(self.broadcast)
+            self._update_active_styles()
+            # Tras añadir el root al layout, Qt calcula su geometría al volver al
+            # event loop. Esta segunda pasada evita el primer frame recortado.
+            QTimer.singleShot(0, lambda p=list(visible): self._refresh_terminals(p))
+
+        self._fill_tray(collapsed)
 
     def _update_active_styles(self) -> None:
         active = self.active_pane()
@@ -543,6 +586,25 @@ class WorkspaceWidget(QWidget):
         self.paneInput.emit(pane, data)
 
     # ------------------------------------------------------------------ ajustes
+    def _fill_tray(self, collapsed: list[PaneWidget]) -> None:
+        """Coloca los terminales plegados en la tira inferior (flecha y nombre)."""
+        while self._tray_layout.count():
+            item = self._tray_layout.takeAt(0)
+            widget = item.widget()
+            if widget is None:
+                continue
+            if isinstance(widget, PaneWidget):
+                widget.hide()
+                continue
+            widget.setParent(None)
+            widget.deleteLater()
+        for pane in collapsed:
+            pane.set_collapsed(True)
+            pane.setParent(self._tray)
+            self._tray_layout.addWidget(pane)
+            pane.show()
+        self._tray.setVisible(bool(collapsed))
+
     def apply_settings(self, settings, theme_name: str) -> None:
         self.settings = settings
         for pane in self._panes:
@@ -606,6 +668,7 @@ class WorkspaceWidget(QWidget):
                     "emoji": pane.agent.emoji,
                     "color": pane.agent.color,
                     "description": pane.agent.description,
+                    "collapsed": bool(pane.collapsed),
                 }
                 for pane in self._panes
             ],

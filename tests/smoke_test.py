@@ -953,6 +953,42 @@ def main() -> int:
         "el botón Ocultar esconde la barra de herramientas",
     )
     window.act_toggle_toolbar.trigger()
+    workspace.set_layout("all")
+    wait(80)
+    visible = workspace.visible_panes()
+    check(len(visible) >= 2, "hay al menos dos terminales para plegar uno")
+    folded = visible[-1]
+    work = visible[0]
+    folded.collapse_button.click()
+    wait(80)
+    check(
+        folded.collapsed
+        and folded.body.isHidden()
+        and folded.collapse_button.text() == "▲"
+        and folded not in workspace.visible_panes(),
+        "▼ oculta el terminal entero y lo saca del mosaico",
+    )
+    check(
+        workspace._tray.isVisible()
+        and not folded.collapse_button.isHidden()
+        and not folded.name_label.isHidden()
+        and folded.name_label.text() == folded.agent.name,
+        "abajo quedan la flecha y el nombre del terminal",
+    )
+    check(
+        work in workspace.visible_panes() and not work.collapsed and not work.body.isHidden(),
+        "los terminales de trabajo de arriba siguen visibles y ganan el hueco",
+    )
+    folded.collapse_button.click()
+    wait(80)
+    check(
+        not folded.collapsed
+        and not folded.body.isHidden()
+        and folded.collapse_button.text() == "▼"
+        and folded in workspace.visible_panes()
+        and not workspace._tray.isVisible(),
+        "▲ vuelve a mostrar el terminal en el mosaico",
+    )
     window._persist_session()
     persisted = load_session()
     check(

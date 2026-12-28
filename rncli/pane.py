@@ -25,6 +25,8 @@ from .theme import theme
 
 #: MIME interno para arrastrar un panel a otro sitio o a otra pestaña.
 PANE_MIME = "application/x-rncli-pane"
+#: Altura de la tira que queda al plegar el terminal (flecha + nombre).
+COLLAPSED_HEIGHT = 24
 
 _active_drag = None
 
@@ -50,6 +52,7 @@ class PaneWidget(QFrame):
     directoryDropped = Signal(object, str)
     filesDropped = Signal(object, list)
     paneMoveDropped = Signal(object, object, str)
+    collapseToggleRequested = Signal(object)
 
     def __init__(self, agent: Agent, settings, cwd: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -65,6 +68,7 @@ class PaneWidget(QFrame):
         self._drag_origin_global: QPoint | None = None
         self._drop_edge: str | None = None
         self._drag_widgets: tuple[QWidget, ...] = ()
+        self.collapsed = False
 
         self.setObjectName("Pane")
         self.setFrameShape(QFrame.Shape.NoFrame)
@@ -123,12 +127,31 @@ class PaneWidget(QFrame):
         self.close_button.setFixedSize(24, 24)
         self.close_button.clicked.connect(lambda: self.closeRequested.emit(self))
 
+        self.collapse_button = QToolButton(self.header)
+        self.collapse_button.setObjectName("PaneButton")
+        self.collapse_button.setText("▼")
+        self.collapse_button.setToolTip(
+            "Ocultar este terminal. Queda una flecha abajo para volver a mostrarlo."
+        )
+        self.collapse_button.setAutoRaise(True)
+        self.collapse_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.collapse_button.setFixedSize(24, 24)
+        self.collapse_button.clicked.connect(lambda: self.collapseToggleRequested.emit(self))
+
+        self._fold_pad_left = QWidget(self.header)
+        self._fold_pad_right = QWidget(self.header)
+        self._fold_pad_left.hide()
+        self._fold_pad_right.hide()
+
         layout.addWidget(self.dot)
         layout.addWidget(self.name_label)
         layout.addWidget(self.path_label, 1)
         layout.addWidget(self.status_label)
         layout.addWidget(self.broadcast_label)
         layout.addWidget(self.restart_button)
+        layout.addWidget(self._fold_pad_left, 1)
+        layout.addWidget(self.collapse_button)
+        layout.addWidget(self._fold_pad_right, 1)
         layout.addWidget(self.close_button)
 
         self.body = QWidget(self)
@@ -158,6 +181,13 @@ class PaneWidget(QFrame):
     def eventFilter(self, watched, event) -> bool:  # noqa: N802
         if watched in self._drag_widgets:
             etype = event.type()
+            if self.collapsed:
+                if etype == QEvent.Type.MouseButtonRelease and event.button() == Qt.MouseButton.LeftButton:
+                    self.collapseToggleRequested.emit(self)
+                    return True
+                if etype == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:
+                    return True
+                return super().eventFilter(watched, event)
             if etype == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:
                 self._drag_origin_global = event.globalPosition().toPoint()
                 self.focusRequested.emit(self)
@@ -405,6 +435,48 @@ class PaneWidget(QFrame):
         drag_hint = "Arrastra para reordenar o soltar en otra pestaña"
         self.header.setToolTip(f"{title}\n\n{drag_hint}" if title else drag_hint)
 
+    def set_collapsed(self, collapsed: bool) -> None:
+        """Pliega el terminal entero a una tira con la flecha, o lo restaura."""
+        collapsed = bool(collapsed)
+        self.collapsed = collapsed
+        self.body.setVisible(not collapsed)
+        for widget in (
+            self.path_label,
+            self.status_label,
+            self.restart_button,
+            self.close_button,
+        ):
+            widget.setVisible(not collapsed)
+        self.dot.setVisible(True)
+        self.name_label.setVisible(True)
+        if collapsed:
+            self.broadcast_label.hide()
+        self._fold_pad_left.setVisible(False)
+        self._fold_pad_right.setVisible(False)
+        self.collapse_button.setText("▲" if collapsed else "▼")
+        self.collapse_button.setToolTip(
+            "Mostrar este terminal" if collapsed else
+            "Ocultar este terminal. Queda una flecha abajo para volver a mostrarlo."
+        )
+        self.header.setFixedHeight(COLLAPSED_HEIGHT if collapsed else 34)
+        self.header.setCursor(
+            Qt.CursorShape.PointingHandCursor if collapsed else Qt.CursorShape.OpenHandCursor
+        )
+        self.header.setToolTip(
+            f"Mostrar «{self.agent.name}»" if collapsed else
+            "Arrastra para reordenar o soltar en otra pestaña"
+        )
+        if collapsed:
+            self.setFixedHeight(COLLAPSED_HEIGHT)
+            self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        else:
+            self.status_label.setVisible(bool(self.status_label.text()))
+            self.setMinimumHeight(0)
+            self.setMaximumHeight(16777215)
+            self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+            if self.terminal is not None:
+                QTimer.singleShot(0, self.terminal.refresh_layout)
+
     # ------------------------------------------------------------------ ajustes
     def apply_settings(self, settings, theme_name: str) -> None:
         self.settings = settings
@@ -428,7 +500,7 @@ class PaneWidget(QFrame):
         self.set_active(self.property("rncliActive") is True)
 
     def set_broadcast(self, enabled: bool) -> None:
-        self.broadcast_label.setVisible(enabled)
+        self.broadcast_label.setVisible(bool(enabled) and not self.collapsed)
 
     def set_active(self, active: bool) -> None:
         self.setProperty("rncliActive", bool(active))
