@@ -642,6 +642,56 @@ def main() -> int:
         and "cd -- /srv/data && exec" in anchor[-1],
         "command_with_cwd re-ancla el panel SSH dentro de una carpeta remota",
     )
+    # El equipo guardado puede tener otro agente por defecto. Al usar una
+    # carpeta remota hay que relanzar el agente que el panel ya estaba ejecutando.
+    saved_hosts = list(window.config.ssh_hosts)
+    saved_host = SshHost(
+        host="pcia.test",
+        user="ramon",
+        port=22,
+        remote_agent="pi",
+        name="PCIA",
+    )
+    window.config.ssh_hosts = [saved_host]
+    cursor_cli = window.config.agent("cursor") or Agent(
+        id="cursor", name="Cursor CLI", command=["cursor-agent"]
+    )
+    cursor_pane_agent = SshHost(
+        host="pcia.test", user="ramon", port=22, remote_agent="cursor"
+    ).to_agent(cursor_cli)
+    shell_pane_agent = SshHost(host="pcia.test", user="ramon", port=22).to_agent(None)
+    # El id identifica el panel SSH; el proceso inicial no tiene que conectar.
+    cursor_pane_agent.command = ["bash", "-lc", "sleep 30"]
+    shell_pane_agent.command = ["bash", "-lc", "sleep 30"]
+    remote_workspace = window.workspace()
+    cursor_pane = remote_workspace.add_pane(cursor_pane_agent, "/tmp")
+    shell_pane = remote_workspace.add_pane(shell_pane_agent, "/tmp")
+    remote_workspace.focus_pane(cursor_pane)
+    resolved = window._pane_ssh_host(cursor_pane)
+    check(
+        resolved is not None
+        and resolved.remote_agent == "cursor"
+        and saved_host.remote_agent == "pi",
+        "el panel SSH conserva su propio agente aunque el equipo guardado tenga otro",
+    )
+    cursor_pane.restart = lambda: None  # type: ignore[method-assign]
+    window.assign_remote_directory_to_active("/srv/proyecto")
+    cursor_cmd = " ".join(cursor_pane.agent.command)
+    check(
+        "cursor-agent" in cursor_cmd and "exec pi" not in cursor_cmd,
+        "usar una carpeta remota en un Cursor SSH sigue lanzando cursor-agent",
+    )
+    remote_workspace.focus_pane(shell_pane)
+    shell_pane.restart = lambda: None  # type: ignore[method-assign]
+    window.assign_remote_directory_to_active("/srv/proyecto")
+    shell_cmd = " ".join(shell_pane.agent.command)
+    check(
+        "exec bash" in shell_cmd and "cursor-agent" not in shell_cmd and "exec pi" not in shell_cmd,
+        "usar una carpeta remota en una shell SSH no cambia la sesión a otro agente",
+    )
+    remote_workspace.close_pane(cursor_pane)
+    remote_workspace.close_pane(shell_pane)
+    window.config.ssh_hosts = saved_hosts
     # La tilde NO puede ir entrecomillada: ``cd -- '~'`` falla en el equipo
     # remoto con «No such file or directory» (era el error del explorador).
     import shlex as _shlex

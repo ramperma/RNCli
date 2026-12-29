@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from dataclasses import replace
 
 from PySide6.QtCore import (
     QByteArray,
@@ -975,12 +976,34 @@ class MainWindow(QMainWindow):
         host.name = str(getattr(agent, "name", "") or "")
         return host
 
+    @staticmethod
+    def _pane_remote_agent_id(agent, host: SshHost) -> str | None:
+        """Agente que este panel SSH está ejecutando.
+
+        El id es ``ssh:destino`` para una shell y ``ssh:destino:agente`` cuando
+        se lanzó un CLI. ``None`` si el id no describe este equipo. La cadena
+        vacía significa «solo shell» y tiene que ganar al agente guardado en
+        la ficha del equipo.
+        """
+        agent_id = str(getattr(agent, "id", "") or "")
+        if not agent_id.startswith("ssh:") or not host.target:
+            return None
+        rest = agent_id[len("ssh:") :]
+        if rest == host.target:
+            return ""
+        prefix = host.target + ":"
+        if rest.startswith(prefix):
+            return rest[len(prefix) :]
+        return None
+
     def _pane_ssh_host(self, pane) -> SshHost | None:
         """Equipo SSH de un panel, a partir del id de su agente (``ssh:destino[:agente]``).
 
         Los paneles solo guardan un ``Agent`` (el ``argv`` de ``ssh`` dentro de
         una terminal real), así que el equipo se busca entre las conexiones
         guardadas y, si no está, se reconstruye del propio comando del panel.
+        El ``remote_agent`` sale del panel, no del valor guardado en la ficha:
+        esa ficha es el valor por defecto al conectar, y puede ser otro agente.
         """
         agent = getattr(pane, "agent", None) if pane is not None else None
         agent_id = str(getattr(agent, "id", "") or "")
@@ -993,13 +1016,25 @@ class MainWindow(QMainWindow):
             if host.target and (rest == host.target or rest.startswith(host.target + ":"))
         ]
         live = self._host_from_agent(agent)
+        chosen: SshHost | None = None
         if live is not None:
             for host in candidates:
                 if int(host.port or 22) == int(live.port or 22):
-                    return host
-        if candidates:
-            return candidates[0]
-        return live
+                    chosen = host
+                    break
+        if chosen is None and candidates:
+            chosen = candidates[0]
+        if chosen is None:
+            chosen = live
+        if chosen is None:
+            return None
+        remote_id = self._pane_remote_agent_id(agent, chosen)
+        if remote_id is None and live is not None:
+            remote_id = live.remote_agent
+        if remote_id is None:
+            return chosen
+        # Copia: ``chosen`` puede ser el objeto guardado en config.ssh_hosts.
+        return replace(chosen, remote_agent=remote_id, options=list(chosen.options))
 
     def _active_ssh_host(self) -> SshHost | None:
         """Equipo SSH del panel activo (vacío si no es un panel remoto)."""
